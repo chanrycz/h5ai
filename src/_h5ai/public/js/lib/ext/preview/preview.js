@@ -32,6 +32,8 @@ let userAliveTimeoutId = null;
 let spinnerIsVisible = false;
 let spinnerTimeoutId = null;
 let session = null;
+let touchStart = null;
+let lastTap = 0;
 
 const centerContent = () => {
     const $container = dom('#pv-container');
@@ -158,10 +160,45 @@ const enter = () => {
 };
 
 const exit = () => {
+    session = null;
+    touchStart = null;
+    lastTap = 0;
+    each(dom('#pv-container *'), el => {
+        if (typeof el.unload === 'function') {
+            el.unload();
+        }
+    });
     setLabels([]);
     dom('#pv-container').clr();
     dom('#pv-overlay').hide();
     dom(win).off('keydown', onKeydown);
+};
+
+const onTouchStart = event => {
+    if (session && event.pointerType === 'touch' && event.target.matches('#pv-container img')) {
+        touchStart = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    }
+};
+
+const onTouchEnd = event => {
+    if (!session || !touchStart || touchStart.id !== event.pointerId) {
+        return;
+    }
+    const dx = event.clientX - touchStart.x;
+    const dy = event.clientY - touchStart.y;
+    touchStart = null;
+    if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
+        dx > 0 ? prev() : next();
+        lastTap = 0;
+    } else if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+        const now = Date.now();
+        if (now - lastTap < 300) {
+            toggleFullscreen();
+            lastTap = 0;
+        } else {
+            lastTap = now;
+        }
+    }
 };
 
 const showSpinner = (show, src, delay) => {
@@ -219,10 +256,14 @@ Session.prototype = {
             // delay for testing
             // .then(x => new Promise(resolve => setTimeout(() => resolve(x), 1000)))
             .then($content => {
-                if (item === this.item) {
+                if (session === this && item === this.item) {
                     dom('#pv-container').clr().app($content).show();
                     showSpinner(false);
                     updateGui();
+                    const media = $content[0];
+                    if (media?.autoplay && typeof media.play === 'function') {
+                        media.play()?.catch(() => {});
+                    }
                 }
             });
     },
@@ -272,6 +313,9 @@ const init = () => {
         .hide()
         .appTo('body')
         .on('keydown', onKeydown)
+        .on('pointerdown', onTouchStart)
+        .on('pointerup', onTouchEnd)
+        .on('pointercancel', () => {touchStart = null;})
         .on('mousemove', userAlive)
         .on('mousedown', userAlive)
         .on('click', ev => {

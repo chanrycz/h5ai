@@ -5,7 +5,7 @@ class Request {
 
     public function __construct($params, $body) {
         $data = json_decode($body, true);
-        $this->params = $data !== null ? $data : $params;
+        $this->params = is_array($data) ? $data : $params;
     }
 
     public function query($keypath = '', $default = Util::NO_DEFAULT) {

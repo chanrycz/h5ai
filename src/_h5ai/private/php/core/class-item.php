@@ -13,7 +13,7 @@ class Item {
     }
 
     public static function get($context, $path, &$cache) {
-        if (!Util::starts_with($path, $context->get_setup()->get('ROOT_PATH'))) {
+        if (!$context->is_shared_path($path)) {
             return null;
         }
 
@@ -65,7 +65,7 @@ class Item {
 
     public function get_parent(&$cache) {
         $parent_path = Util::normalize_path(dirname($this->path), false);
-        if ($parent_path !== $this->path && Util::starts_with($parent_path, $this->context->get_setup()->get('ROOT_PATH'))) {
+        if ($parent_path !== $this->path && $this->context->is_shared_path($parent_path)) {
             return Item::get($this->context, $parent_path, $cache);
         }
         return null;
@@ -80,8 +80,10 @@ class Item {
 
         $files = $this->context->read_dir($this->path);
         foreach ($files as $file) {
-            $item = Item::get($this->context, $this->path . '/' . $file, $cache);
-            $items[$item->path] = $item;
+            $item = Item::get($this->context, Util::normalize_path($this->path . '/' . $file), $cache);
+            if ($item !== null) {
+                $items[$item->path] = $item;
+            }
         }
 
         $this->is_content_fetched = true;

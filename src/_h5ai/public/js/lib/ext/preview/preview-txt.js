@@ -1,6 +1,6 @@
 const lolight = require('lolight');
-const marked = require('marked');
 const {keys, dom} = require('../../util');
+const {maxContentSize, setContentHtml} = require('../../util/content-html');
 const allsettings = require('../../core/settings');
 const preview = require('./preview');
 
@@ -31,32 +31,42 @@ const updateGui = () => {
 const requestTextContent = href => {
     return new Promise((resolve, reject) => {
         const xhr = new XHR();
-        const callback = () => {
-            if (xhr.readyState === XHR.DONE) {
-                try {
-                    resolve(xhr.responseText || '');
-                } catch (err) {
-                    reject(String(err));
-                }
+        xhr.open('GET', href, true);
+        xhr.timeout = 10000;
+        xhr.onload = () => {
+            if (xhr.status < 200 || xhr.status >= 300) {
+                reject(new Error('Request failed'));
+            } else if (xhr.responseText.length > maxContentSize) {
+                reject(new Error('Content is too large to preview'));
+            } else {
+                resolve(xhr.responseText);
             }
         };
-
-        xhr.open('GET', href, true);
-        xhr.onreadystatechange = callback;
+        xhr.onprogress = event => {
+            if (event.loaded > maxContentSize || (event.lengthComputable && event.total > maxContentSize)) {
+                reject(new Error('Content is too large to preview'));
+                xhr.abort();
+            }
+        };
+        xhr.onerror = xhr.ontimeout = () => reject(new Error('Request failed'));
         xhr.send();
     });
 };
 
 const load = item => {
+    if (item.size > maxContentSize) {
+        return Promise.resolve(dom(preTpl).text('Content is too large to preview.'));
+    }
     return requestTextContent(item.absHref)
-        .catch(err => '[request failed] ' + err)
         .then(content => {
             const style = settings.styles[item.type];
 
             if (style === 1) {
                 return dom(preTpl).text(content);
             } else if (style === 2) {
-                return dom(divTpl).html(marked(content));
+                const $preview = dom(divTpl);
+                setContentHtml($preview[0], content, true);
+                return $preview;
             } else if (style === 3) {
                 const $code = dom('<code></code>').text(content);
                 win.setTimeout(() => {
@@ -66,7 +76,8 @@ const load = item => {
             }
 
             return dom(divTpl).text(content);
-        });
+        })
+        .catch(error => dom(preTpl).text(error.message));
 };
 
 const init = () => {

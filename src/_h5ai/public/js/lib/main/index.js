@@ -1,3 +1,17 @@
+const doc = global.window.document;
+const fallback = doc.querySelector('#fallback table[data-folder]');
+const itemFromRow = (row, href, fetched = false) => ({
+    href,
+    time: Number(row.dataset.time),
+    size: row.dataset.size === undefined ? null : Number(row.dataset.size),
+    managed: row.dataset.managed === '1',
+    fetched
+});
+const initialItems = fallback
+    ? [itemFromRow(fallback, fallback.dataset.folder, true),
+        ...Array.from(fallback.querySelectorAll('a[data-item]'), link => itemFromRow(link.closest('tr'), link.getAttribute('href')))]
+    : null;
+
 require('../view/viewmode');
 
 require('../ext/autorefresh');
@@ -18,5 +32,4 @@ require('../ext/thumbnails');
 require('../ext/title');
 require('../ext/tree');
 
-const href = global.window.document.location.href;
-require('../core/location').setLocation(href, true);
+require('../core/location').setLocation(doc.location.href, true, initialItems);

@@ -14,7 +14,7 @@ class Api {
     public function apply() {
         $action = $this->request->query('action');
         $supported = ['download', 'get', 'login', 'logout'];
-        Util::json_fail(Util::ERR_UNSUPPORTED, 'unsupported action', !in_array($action, $supported));
+        Util::json_fail(Util::ERR_UNSUPPORTED, 'unsupported action', !in_array($action, $supported, true));
 
         $methodname = 'on_' . $action;
         $this->$methodname();
@@ -24,20 +24,26 @@ class Api {
         Util::json_fail(Util::ERR_DISABLED, 'download disabled', !$this->context->query_option('download.enabled', false));
 
         $as = $this->request->query('as');
-        $type = $this->request->query('type');
+        $type = $this->context->query_option('download.type', 'php-tar');
+        Util::json_fail(Util::ERR_UNSUPPORTED, 'unsupported download type',
+            !in_array($type, ['php-tar', 'shell-tar', 'shell-zip'], true) || $this->request->query('type', $type) !== $type);
+        Util::json_fail(Util::ERR_ILLIGAL_PARAM, 'invalid archive name',
+            !is_string($as) || strlen($as) > 512 || trim($as) === '' || preg_match('~[\x00-\x1f\x7f/\\\\]~', $as));
+        $fallback_name = preg_replace('/[^a-z0-9._ -]/i', '_', $as);
         $base_href = $this->request->query('baseHref');
         $hrefs = $this->request->query('hrefs', '');
 
         $archive = new Archive($this->context);
 
-        set_time_limit(0);
-        session_write_close();
         header('Content-Type: application/octet-stream');
-        header('Content-Disposition: attachment; filename="' . $as . '"');
-        header('Connection: close');
+        header('Content-Disposition: attachment; filename="' . $fallback_name . '"; filename*=UTF-8\'\'' . rawurlencode($as));
         $ok = $archive->output($type, $base_href, $hrefs);
 
-        Util::json_fail(Util::ERR_FAILED, 'packaging failed', !$ok);
+        if (!$ok && !headers_sent()) {
+            header_remove('Content-Disposition');
+            http_response_code(400);
+            Util::json_fail(Util::ERR_FAILED, 'packaging failed');
+        }
         exit;
     }
 

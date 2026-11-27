@@ -16,7 +16,7 @@ class Util {
 
     public static function json_exit($obj = []) {
         header('Content-type: application/json;charset=utf-8');
-        echo json_encode($obj);
+        echo json_encode($obj, JSON_INVALID_UTF8_SUBSTITUTE);
         exit;
     }
 
@@ -44,6 +44,38 @@ class Util {
         return substr($sequence, 0, strlen($head)) === $head;
     }
 
+    public static function same_path($left, $right) {
+        return DIRECTORY_SEPARATOR === '\\' ? strcasecmp($left, $right) === 0 : $left === $right;
+    }
+
+    public static function path_within($path, $directory) {
+        $prefix = rtrim($directory, '/') . '/';
+        return Util::same_path(substr($path, 0, strlen($prefix)), $prefix);
+    }
+
+    public static function can_read($path) {
+        if (is_readable($path)) {
+            return true;
+        }
+        if (PHP_OS_FAMILY !== 'Windows') {
+            return false;
+        }
+        if (is_dir($path)) {
+            $directory = @opendir($path);
+            if ($directory !== false) {
+                closedir($directory);
+                return true;
+            }
+            return false;
+        }
+        $file = is_file($path) ? @fopen($path, 'rb') : false;
+        if ($file !== false) {
+            fclose($file);
+            return true;
+        }
+        return false;
+    }
+
     public static function ends_with($sequence, $tail) {
         $len = strlen($tail);
         return $len === 0 ? true : substr($sequence, -$len) === $tail;
@@ -51,12 +83,6 @@ class Util {
 
     public static function wrap_pattern($pattern) {
         return Util::RE_DELIMITER . str_replace(Util::RE_DELIMITER, '\\' . Util::RE_DELIMITER, $pattern) . Util::RE_DELIMITER;
-    }
-
-    public static function passthru_cmd($cmd) {
-        $rc = null;
-        passthru($cmd, $rc);
-        return $rc;
     }
 
     public static function exec_cmdv($cmdv, $capture = false, $redirect = false) {
@@ -77,42 +103,53 @@ class Util {
     }
 
     public static function exec_0($cmd) {
+        if (!function_exists('exec')) {
+            return false;
+        }
         $lines = [];
         $rc = null;
         try {
-            @exec($cmd, $lines, $rc);
+            @exec($cmd . (PHP_OS_FAMILY === 'Windows' ? ' 2>NUL' : ' 2>/dev/null'), $lines, $rc);
             return $rc === 0;
         } catch (Exception $e) {}
         return false;
     }
 
-    public static function proc_open_cmdv($cmdv, &$output, &$error) {
-        $cmd = implode(' ', array_map('escapeshellarg', $cmdv));
-
-        $descriptorspec = array(
-            0 => array("pipe", "r"),  // stdin is a pipe that the child will read from
-            1 => array("pipe", "w"),  // stdout is a pipe that the child will write to
-            2 => array("pipe", "w")   // stderr is a pipe the child will write to
-        );
-        $process = proc_open($cmd, $descriptorspec, $pipes);
-
-        if (is_resource($process)) {
-            fclose($pipes[0]);  // We usually don't need stdin
-
-            if (is_resource($output)) {
-                stream_copy_to_stream($pipes[1], $output);
-            } else {
-                $output = stream_get_contents($pipes[1]);
-            }
-            fclose($pipes[1]);
-
-            $error = stream_get_contents($pipes[2]);
-            fclose($pipes[2]);
-
-            $exit_code = proc_close($process);
-            return $exit_code;
+    public static function capture_process($args, $input, $deadline, $limit) {
+        if (!function_exists('proc_open') || microtime(true) >= $deadline) {
+            return false;
         }
-        return -1;
+        $output = tmpfile();
+        if ($output === false) {
+            return false;
+        }
+        $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        $process = @proc_open($args, [['file', $input ?? $null, 'rb'], $output, ['file', $null, 'ab']], $pipes);
+        if ($process === false) {
+            fclose($output);
+            return false;
+        }
+        do {
+            $status = proc_get_status($process);
+            if (microtime(true) >= $deadline || fstat($output)['size'] > $limit) {
+                if ($status['running']) {
+                    proc_terminate($process, 9);
+                }
+                proc_close($process);
+                fclose($output);
+                return false;
+            }
+            if ($status['running']) {
+                usleep(20000);
+            }
+        } while ($status['running']);
+        proc_close($process);
+        if ($status['exitcode'] !== 0) {
+            fclose($output);
+            return false;
+        }
+        rewind($output);
+        return $output;
     }
 
     public static function filesize($context, $path) {

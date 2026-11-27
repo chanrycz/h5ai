@@ -83,7 +83,7 @@ const requestQueue = queue => {
 
 const breakAndRequestQueue = queue => {
     const len = queue.length;
-    const chunksize = settings.chunksize;
+    const chunksize = Math.max(1, Math.min(32, Math.trunc(settings.chunksize) || 20));
     let p = Promise.resolve();
     for (let i = 0; i < len; i += chunksize) {
         p = p.then(() => requestQueue(queue.slice(i, i + chunksize)));

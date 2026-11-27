@@ -1,7 +1,6 @@
 const {dom} = require('../util');
 const config = require('../config');
 const server = require('../server');
-const resource = require('../core/resource');
 
 
 const testsTpl =
@@ -18,19 +17,8 @@ const loginTpl =
             <span id="login">login</span>
             <span id="logout">logout</span>
             <div id="hint">
-                The preset password is the empty string, just click login.
-                Change it in '_h5ai/private/conf/options.json'.
-            </div>
-        </div>`;
-const supportTpl =
-        `<div id="support">
-            Show your support with a donation!
-            <div class="paypal">
-                <form action="https://www.paypal.com/cgi-bin/webscr" method="post" target="_blank">
-                    <input type="hidden" name="cmd" value="_s-xclick"/>
-                    <input type="hidden" name="hosted_button_id" value="8WSPKWT7YBTSQ"/>
-                    <input type="image" src="${resource.image('paypal')}" name="submit" alt="PayPal"/>
-                </form>
+                Diagnostics login is disabled until a password hash is set in
+                '_h5ai/private/conf/options.json'.
             </div>
         </div>`;
 const setup = config.setup;
@@ -58,8 +46,8 @@ const addTests = () => {
     );
 
     addTest(
-        'Index file found', 'Add <code>' + setup.INDEX_HREF + '</code> to your index file list',
-        setup.INDEX_HREF
+        'Index file found', 'Add the index path to your server configuration',
+        setup.INDEX_HREF, setup.INDEX_HREF
     );
 
     addTest(
@@ -171,12 +159,13 @@ const onKeydown = ev => {
     }
 };
 
-const addSupport = () => {
-    dom(supportTpl).appTo('#content');
-};
-
 const addLogin = () => {
     dom(loginTpl).appTo('#content');
+
+    if (!config.options.hasCustomPasshash) {
+        dom('#pass, #login, #logout').rm();
+        return;
+    }
 
     if (setup.AS_ADMIN) {
         dom('#pass').rm();
@@ -187,13 +176,10 @@ const addLogin = () => {
         dom('#login').on('click', onLogin);
         dom('#logout').rm();
     }
-    if (config.options.hasCustomPasshash) {
-        dom('#hint').rm();
-    }
+    dom('#hint').rm();
 };
 
 const init = () => {
-    addSupport();
     addLogin();
     addTests();
 };

@@ -20,4 +20,4 @@ if (name === 'index') {
 
 config._update(query)
     .then(() => awaitReady())
-    .then(() => require(`./main/${name}`));
+    .then(() => name === 'index' ? require('./main/index') : require('./main/info'));

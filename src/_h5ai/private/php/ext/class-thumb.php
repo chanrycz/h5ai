@@ -1,465 +1,265 @@
 <?php
 
 class Thumb {
-    const FFMPEG_CMDV = ['ffmpeg', '-v', 'warning', '-nostdin', '-y', '-hide_banner', '-ss', '[H5AI_DUR]', '-i', '[H5AI_SRC]', '-an', '-vframes', '1', '-f', 'image2', '-'];
-    const FFPROBE_CMDV = ['ffprobe', '-v', 'warning', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', '[H5AI_SRC]'];
-    const AVCONV_CMDV = ['avconv', '-v', 'warning', '-nostdin', '-y', '-hide_banner', '-ss', '[H5AI_DUR]', '-i', '[H5AI_SRC]', '-an', '-vframes', '1', '-f', 'image2', '-'];
-    const AVPROBE_CMDV = ['avprobe', '-v', 'warning', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', '[H5AI_SRC]'];
-    const CONVERT_CMDV = ['convert', '-density', '200', '-quality', '100', '-strip', '[H5AI_SRC][0]', 'JPG:-'];
-    const GM_CONVERT_CMDV = ['gm', 'convert', '-density', '200', '-quality', '100', '-strip', '[H5AI_SRC][0]', 'JPG:-'];
-    const THUMB_CACHE = 'thumbs';
-    const IMG_EXT = ['jpg', 'jpe', 'jpeg', 'jp2', 'jpx', 'tiff', 'webp', 'ico', 'png', 'bmp', 'gif'];
-
-    // 'file' has to be the last key tested during fallback logic.
-    public const HANDLED_TYPES = array(
-        'img' => ['img', 'img-bmp', 'img-jpg', 'img-gif', 'img-png', 'img-raw', 'img-tiff', 'img-svg'],
-        'mov' => ['vid-mp4', 'vid-webm', 'vid-rm', 'vid-mpg', 'vid-avi', 'vid-mkv', 'vid-mov'],
-        'doc' => ['x-ps', 'x-pdf'],
-        'swf' => ['vid-swf', 'vid-flv'],
-        'ar-zip' => ['ar', 'ar-zip', 'ar-cbr'],
-        'ar-rar' => ['ar-rar'],
-        'file' => ['file']
-    );
+    public const CACHE = 'thumbs-v2';
+    public const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+    public const MAX_IMAGE_PIXELS = 16000000;
+    private const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+    private const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
+    private const MAX_ARCHIVE_ENTRIES = 4096;
+    private const IMAGE_EXTENSIONS = ['jpg', 'jpe', 'jpeg', 'jp2', 'jpx', 'tiff', 'tif', 'webp', 'ico', 'png', 'bmp', 'gif'];
+    private const VIDEO_FORMATS = 'avi,asf,flv,matroska,webm,mov,mpeg,mpegts,ogg,rm,swf';
+    private const GROUPS = [
+        'img' => ['img', 'img-bmp', 'img-gif', 'img-ico', 'img-jpg', 'img-png', 'img-raw', 'img-svg', 'img-tiff'],
+        'mov' => ['vid-avi', 'vid-flv', 'vid-mkv', 'vid-mov', 'vid-mp4', 'vid-mpg', 'vid-rm', 'vid-swf', 'vid-ts', 'vid-webm', 'vid-wmv'],
+        'doc' => ['x-pdf', 'x-ps'],
+        'ar' => ['ar-zip', 'ar-rar', 'ar-cbr']
+    ];
 
     private $context;
     private $setup;
-    private $thumbs_path;
-    private $thumbs_href;
-    private $image;
-    private $attempt;
+    private $source;
     private $db;
 
-    public function __construct($context, $source_path, $type, $db) {
+    public function __construct($context, $source, $db) {
         $this->context = $context;
         $this->setup = $context->get_setup();
+        $this->source = $source;
         $this->db = $db;
-        $this->thumbs_path = $this->setup->get('CACHE_PUB_PATH') . '/' . self::THUMB_CACHE;
-        $this->thumbs_href = $this->setup->get('CACHE_PUB_HREF') . self::THUMB_CACHE;
-        $this->source_path = $source_path;
-        $this->mtime = filemtime($this->source_path);
-        $this->type = new FileType($context, $type);
-        $this->source_hash = sha1($source_path);
-        $this->capture_data = false;
-        $this->thumb_path = null;
-        $this->thumb_href = null;
-        $this->image = null;
-        $this->attempt = 0;
-
-        if (!is_dir($this->thumbs_path)) {
-            @mkdir($this->thumbs_path, 0755, true);
-        }
     }
 
-    public function __destruct(){
-        if ($this->image !== null) {
-            unset($this->image);
-        }
-    }
-
-    public function thumb($width, $height) {
-        if (!file_exists($this->source_path)
-            || Util::starts_with($this->source_path,
-                $this->setup->get('CACHE_PUB_PATH'))) {
-            return null;
-        }
-        $name = 'thumb-' . $this->source_hash . '-' . $width . 'x' . $height . '.jpg';
-        $this->thumb_path = $this->thumbs_path . '/' . $name;
-        $this->thumb_href = $this->thumbs_href . '/' . $name;
-
-        if (file_exists($this->thumb_path)
-            && $this->mtime <= filemtime($this->thumb_path)) {
-            $row = $this->db->select($this->source_hash);
-            if ($row) {
-                // Notify the client that their type detection was wrong.
-                $this->type->name = $row['type'];
-            }
-            return $this->thumb_href;
+    public function thumb($width, $height, $deadline) {
+        $stat = @stat($this->source);
+        if (!$stat || microtime(true) >= $deadline) {
+            return [null, null];
         }
 
-        $row = $this->db->select($this->source_hash);
-        if ($row && !$this->db->obsolete_entry($row, $this->mtime)) {
-            // We have a cached handled failure, skip it.
-            return null;
+        $settings = $this->context->query_option('thumbnails', []);
+        $key = hash('sha256', serialize([$this->source, $stat['size'], $stat['mtime'], $stat['ctime'], $width, $height, $settings]));
+        $directory = $this->setup->get('CACHE_PUB_PATH') . '/' . self::CACHE;
+        $name = $key . '.jpg';
+        $file = $directory . '/' . $name;
+        $href = $this->setup->get('CACHE_PUB_HREF') . self::CACHE . '/' . $name;
+        $cached = $this->db->select($key);
+        if ($cached !== null && is_file($file)) {
+            return [$href, $cached['type']];
+        }
+        if ($cached !== null && !$cached['made']) {
+            return [null, $cached['type']];
         }
 
-        if ($this->image !== null) {
-            // Reuse capture data still in memory.
-            return $this->thumb_href($width, $height);
+        [$type, $group, $mime] = $this->detect_type();
+        if ($group === null || !$this->type_allowed($type, $group, $settings)) {
+            $this->db->insert($key, $type, false);
+            return [null, $type];
+        }
+        if (is_file($file)) {
+            return [$href, $type];
         }
 
-        $handlers = self::get_handlers_array(
-            self::type_to_handler($this->type->name));
-        $thumb_href = null;
-
-        /* Hopefully, the first type is the right one, but in the off chance
-           that it is not, we'll shift to test the subsequent ones. */
-        foreach($handlers as $handler) {
-            if (!$this->capture($handler)) {
-                if ($this->type->name === 'file') {
-                    break;  // We have tried as a file but failed, give up.
+        $input = match ($group) {
+            'img' => $stat['size'] <= self::MAX_IMAGE_BYTES ? @fopen($this->source, 'rb') : false,
+            'ar' => $stat['size'] <= self::MAX_ARCHIVE_BYTES ? $this->open_archive_image($type, $deadline) : false,
+            'doc' => $stat['size'] <= self::MAX_DOCUMENT_BYTES ? $this->convert_document($mime, $deadline) : false,
+            'mov' => $this->capture_video($type, $deadline)
+        };
+        $image = new Image($group === 'img' ? $this->source : null);
+        $decoded = false;
+        if (is_resource($input)) {
+            try {
+                if ($group === 'img' && !empty($settings['exif']) && function_exists('exif_thumbnail')) {
+                    $embedded = @exif_thumbnail($input);
+                    if (is_string($embedded) && strlen($embedded) <= self::MAX_IMAGE_BYTES) {
+                        $decoded = $image->set_source_bytes($embedded);
+                    }
                 }
-                continue;
+                $decoded = $decoded || (microtime(true) < $deadline && $image->set_source_data($input));
+            } finally {
+                fclose($input);
             }
-            $thumb_href = $this->thumb_href($width, $height);
-            if (!is_null($thumb_href)) {
-                if ($this->type->was_wrong()) {
-                    // No error, but type was wrong so cache it.
-                    $this->db->insert($this->source_hash, $this->type->name);
+        }
+        if (!$decoded) {
+            $this->db->insert($key, $type, false);
+            return [null, $type];
+        }
+        if ($group === 'img' && !empty($settings['exif'])) {
+            $image->normalize_exif_orientation();
+        }
+
+        if (!is_dir($directory) && !@mkdir($directory, 0755, true) && !is_dir($directory)) {
+            return [null, $type];
+        }
+        $image->thumb($width, $height);
+        $temp = tempnam($directory, '.thumb-');
+        if ($temp === false) {
+            return [null, $type];
+        }
+        try {
+            if (!$image->save_dest_jpeg($temp) || !@rename($temp, $file)) {
+                return [is_file($file) ? $href : null, $type];
+            }
+        } finally {
+            if (is_file($temp)) {
+                @unlink($temp);
+            }
+        }
+        $this->db->insert($key, $type, true);
+        return [$href, $type];
+    }
+
+    private function detect_type() {
+        $mime = $this->setup->get('HAS_PHP_FILEINFO') ? Util::get_mimetype($this->source) : false;
+        if ($mime === false || $mime === 'application/octet-stream') {
+            $image = @getimagesize($this->source);
+            $mime = $image['mime'] ?? '';
+        }
+        $types = $this->context->get_types();
+        foreach ($types as $type => $definition) {
+            foreach ($definition['mime'] ?? [] as $signature) {
+                if (!str_contains($mime, $signature)) {
+                    continue;
                 }
-                return $thumb_href;
-            } else if (!$this->type->was_wrong()) {
-                // Correct file type, but no thumb nor error.
-                break;
+                foreach (self::GROUPS as $group => $members) {
+                    if (in_array($type, $members, true)) {
+                        return [$type, $group, $mime];
+                    }
+                }
             }
         }
-        return $thumb_href;
+        return [null, null, $mime];
     }
 
-    private function thumb_href($width, $height) {
-        if (!isset($this->image)) {
-            return null;
-        }
-        $this->image->thumb($width, $height);
-        $this->image->save_dest_jpeg($this->thumb_path, 80);
-
-        if (file_exists($this->thumb_path)) {
-            // Cache it for further requests
-            return $this->thumb_href;
-        }
-        unset($this->image);
-        $this->image = null;
-        return null;
+    private function type_allowed($type, $group, $settings) {
+        $blocked = (array) ($settings['blocklist'] ?? []);
+        $enabled_types = (array) ($settings[$group] ?? self::GROUPS[$group]);
+        return !in_array($type, $blocked, true) && in_array($type, $enabled_types, true);
     }
 
-    private function capture($handler) {
-        if ($this->attempt >= count(array_keys(self::HANDLED_TYPES))) {
+    private function copy_archive_image($input) {
+        if (!is_resource($input)) {
             return false;
         }
-        ++$this->attempt;
-        if ($handler === 'file') {
-            if ($this->setup->get('HAS_PHP_FILEINFO')) {
-                // Map to types available from types.json.
-                $type = $this->type->mime_to_type(
-                    Util::get_mimetype($this->source_path));
-                $handler = self::type_to_handler($type);
-
-                // Util::log("Fileinfo: $this->source_path $this->source_hash detected as $type, handler: $handler");
-                $this->type->name = $type;
-                // $this->db->insert($this->source_hash, $type, null);
-
-                if ($handler === 'file') {
-                    return false;  // Giving up
-                }
-                return $this->capture($handler);
-            }
-            else {
-                $this->type->name = 'file';
+        $output = tmpfile();
+        try {
+            if ($output === false) {
                 return false;
             }
-        }
-        else if ($handler === 'img') {
-            if ($this->setup->get('HAS_PHP_EXIF')) {
-                $exiftype = exif_imagetype($this->source_path);
-                if (!$exiftype) {
-                    return $this->capture('file');
-                }
-                //       IMAGETYPE_SWF      IMAGETYPE_SWC
-                else if ($exiftype === 4 || $exiftype === 13) {
-                    $this->type->name = 'vid-swf';
-                    return $this->capture('swf');
-                }
-            }
-            $success = $this->do_capture_img($this->source_path);
-            return $success ? $success : $this->capture('file');
-        }
-        else if ($handler === 'mov') {
-            if ($this->setup->get('HAS_CMD_FFMPEG')) {
-                $probe_cmd = self::FFPROBE_CMDV;
-                $conv_cmd = self::FFMPEG_CMDV;
-            } else if ($this->setup->get('HAS_CMD_AVCONV')) {
-                $probe_cmd = self::AVPROBE_CMDV;
-                $conv_cmd = self::AVCONV_CMDV;
-            } else {
+            $bytes = stream_copy_to_stream($input, $output, self::MAX_IMAGE_BYTES + 1);
+            if ($bytes === false || $bytes === 0 || $bytes > self::MAX_IMAGE_BYTES) {
+                fclose($output);
                 return false;
             }
-            try {
-                $timestamp = $this->compute_duration($probe_cmd, $this->source_path);
-                return $this->do_capture($conv_cmd, $timestamp);
-            } catch (Exception $e) {
-                return $this->capture('file');
-            }
+            rewind($output);
+            return $output;
+        } finally {
+            fclose($input);
         }
-        else if ($handler === 'swf'){
-            if ($this->setup->get('HAS_CMD_FFMPEG')) {
-                $probe_cmd = self::FFPROBE_CMDV;
-                $conv_cmd = self::FFMPEG_CMDV;
-            } else if ($this->setup->get('HAS_CMD_AVCONV')) {
-                $probe_cmd = self::AVPROBE_CMDV;
-                $conv_cmd = self::AVCONV_CMDV;
-            } else {
-                return false;
-            }
-            try {
-                $timestamp = $this->compute_duration($probe_cmd, $this->source_path);
-                // Swap SRC and DUR
-                $conv_cmd[6] = '-i';
-                $conv_cmd[7] = '[H5AI_SRC]';
-                $conv_cmd[8] = '-ss';
-                $conv_cmd[9] = '[H5AI_DUR]';
-                return $this->do_capture($conv_cmd, $timestamp);
-            } catch (Exception $e) {
-                return $this->capture('file');
-            }
-        }
-        else if ($handler === 'doc') {
-            try {
-                if ($this->setup->get('HAS_CMD_GM')) {
-                    return $this->do_capture(self::GM_CONVERT_CMDV);
-                } else if ($this->setup->get('HAS_CMD_CONVERT')) {
-                    return $this->do_capture(self::CONVERT_CMDV);
-                } else {
-                    return false;
-                }
-            } catch (Exception $e) {
-                return $this->capture('file');
-            }
-        }
-        else if (strpos($handler, 'ar') !== false) {
-            try {
-                return $this->do_capture_archive($this->source_path, $handler);
-            } catch (UnhandledArchive $e) {
-                Util::log("Unhandled $this->source_path: ". $e->getMessage());
-                // Cache this failure result to avoid scanning the file again in the future.
-                $this->db->insert($this->source_hash, $this->type->name, $e->getCode());
-                // Stop trying to guess the type
-                return true;
-            } catch (WrongType $e) {
-                // Util::log("WrongType for $this->source_path: ". $e->getMessage());
-                return $this->capture('file');
-            } catch (Exception $e) {
-                // Probably shouldn't cache these errors, they might be temporary only.
-                Util::log(
-                    "Unhandled exception while reading archive $this->source_path of type $handler: ". $e->getMessage());
-            }
-        }
-        return false;
     }
 
-    public function do_capture_archive($path, $type) {
-        $extracted = $this->extract_from_archive($type);
-        if (!$extracted) {
-            throw new UnhandledArchive("No file found in archive.", 1);
-        }
-        $success = $this->do_capture_img($extracted);
-        if (!$success){
-            throw new UnhandledArchive(
-                "Failed processing selected thumbnail candidate from archive.", 2);
-        }
-        return $success;
+    private function is_archive_image($name, $size) {
+        return $size > 0 && $size <= self::MAX_IMAGE_BYTES
+            && in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), self::IMAGE_EXTENSIONS, true);
     }
 
-    public function extract_from_archive($type) {
-        /* Write one file from the archive into memory. */
-        if (($type === "ar-zip") && ($this->setup->get('HAS_PHP_ZIP'))) {
-            $za = new ZipArchive();
-            $err = $za->open($this->source_path, ZipArchive::RDONLY);
-            $extracted = false;
-            if ($err === true) { // No Error
-                for($i = 0; $i < $za->numFiles; $i++) {
-                    $entry = $za->getNameIndex($i);
-                    if (substr($entry, -1, 1) == '/') {
-                        // is directory
-                        continue;
-                    }
-                    // Deduce type from file extension
-                    $stat = $za->statIndex($i);
-                    $label =  $stat['name'];
-                    $tmp = explode(".", $label);
-                    $ext = end($tmp);
-                    if (!empty($ext)
-                        && array_search($ext, self::IMG_EXT) !== false) {
-                        $extracted = fopen(
-                            "php://temp/maxmemory:". 2 * 1024 * 1024, 'r+');
-                        fwrite($extracted, $za->getFromIndex($i));
-                        break;
-                    }
-                }
-                $za->close();
-                return $extracted;
-            } else if ($err === ZipArchive::ER_NOZIP) {
-                throw new WrongType("Not a zip file", $err);
-            } else {
-                // Despite these errors, we can probably try again later.
-                throw new Exception("Unhandled Zip error code: $err", 5);
-            }
-        }
-        if (($type === "ar-rar") && ($this->setup->get('HAS_PHP_RAR'))) {
-            $rar = RarArchive::open($this->source_path);
+    private function open_archive_image($type, $deadline) {
+        if ($type === 'ar-rar' && $this->setup->get('HAS_PHP_RAR')) {
+            $rar = @RarArchive::open($this->source);
             if (!$rar) {
-                /* Give up entirely, we won't detect file type.
-                This module does not detect if the type is incorrect. */
-                throw new UnhandledArchive("Error opening rar archive", 4);
+                return false;
             }
-            $extracted = false;
-            $entries = $rar->getEntries();
-            // TODO instead of sorting full entry paths, perhaps sort labels only?
-            sort($entries, SORT_NATURAL);
-            foreach ($entries as $entry) {
-                if ($entry->isDirectory()) continue;
-                $label = $entry->getName();
-                $tmp = explode(".", $label);
-                $ext = end($tmp);
-                if (!empty($ext) && array_search($ext, self::IMG_EXT) !== false) {
-                    $stream = $entry->getStream();
-                    if ($stream !== false) {
-                        $extracted = fopen(
-                            "php://temp/maxmemory:". 2 * 1024 * 1024, 'r+');
-                        fwrite($extracted, stream_get_contents($stream));
-                        fclose($stream);
+            try {
+                $count = 0;
+                foreach ($rar as $entry) {
+                    if (++$count > self::MAX_ARCHIVE_ENTRIES || microtime(true) >= $deadline) {
                         break;
                     }
+                    if (!$entry->isDirectory() && $this->is_archive_image($entry->getName(), $entry->getUnpackedSize())) {
+                        return $this->copy_archive_image($entry->getStream());
+                    }
+                }
+                return false;
+            } finally {
+                $rar->close();
+            }
+        }
+
+        if (!$this->setup->get('HAS_PHP_ZIP') || $type === 'ar-rar') {
+            return false;
+        }
+        $zip = new ZipArchive();
+        if (@$zip->open($this->source, ZipArchive::RDONLY) !== true) {
+            return false;
+        }
+        try {
+            $limit = min($zip->numFiles, self::MAX_ARCHIVE_ENTRIES);
+            for ($i = 0; $i < $limit && microtime(true) < $deadline; $i++) {
+                $entry = $zip->statIndex($i);
+                if ($entry && $this->is_archive_image($entry['name'], $entry['size'])) {
+                    return $this->copy_archive_image($zip->getStreamIndex($i));
                 }
             }
-            $rar->close();
-            return $extracted;
+            return false;
+        } finally {
+            $zip->close();
         }
-        throw new UnhandledArchive("No handler for archive of type $type.", 2);
     }
 
-    public function do_capture_img($source) {
-        $image = new Image($source);
-
-        $capture_data = fopen("php://temp/maxmemory:". 2 * 1024 * 1024, 'r+');
-
-        $et = false;
-        if ($this->setup->get('HAS_PHP_EXIF')
-            && $this->context->query_option('thumbnails.exif', false) === true) {
-            $et = @exif_thumbnail($source);
-        }
-        if($et !== false) {
-            rewind($capture_data);
-            fwrite($capture_data, $et);
-
-            $is_valid = $image->set_source_data($capture_data);
-            $image->normalize_exif_orientation($source);
-        } else if (is_resource($source)) {
-            // we assume this is a valid image resource
-            $is_valid = $image->set_source_data($source);
-            fclose($source);
-        } else {
-            // source is a path string
-            $input_file  = fopen($source, 'r');
-            stream_copy_to_stream($input_file, $capture_data);
-            fclose($input_file);
-            $is_valid = $image->set_source_data($capture_data);
-        }
-        fclose($capture_data);
-
-        if (!$is_valid) {
-            unset($image);
+    private function convert_document($mime, $deadline) {
+        if ($mime !== 'application/pdf' && $mime !== 'application/postscript') {
             return false;
         }
-        if ($this->image === null) {
-            $this->image = $image;
-        }
-        return true;
-    }
-
-    public function do_capture($cmdv, $timestamp = null) {
-        if (is_null($timestamp)){
-            foreach ($cmdv as &$arg) {
-                $arg = str_replace('[H5AI_SRC]', $this->source_path, $arg);
-            }
+        $format = $mime === 'application/pdf' ? 'PDF' : 'PS';
+        if ($this->setup->get('HAS_CMD_GM')) {
+            $cmd = ['gm', 'convert'];
+        } elseif ($this->setup->get('HAS_CMD_CONVERT')) {
+            $cmd = ['convert'];
         } else {
-            foreach ($cmdv as &$arg) {
-                $arg = str_replace(
-                    ['[H5AI_SRC]', '[H5AI_DUR]'],
-                    [$this->source_path, $timestamp],
-                    $arg
-                );
-            }
-        }
-        $image = new Image($this->source_path);
-
-        // Allocate 2MiB, write it to /tmp if bigger
-        $capture_data = fopen("php://temp/maxmemory:". 2 * 1024 * 1024, 'r+');
-
-        $error = null;
-        $exit = Util::proc_open_cmdv($cmdv, $capture_data, $error);
-
-        rewind($capture_data);
-        $magic = fread($capture_data, 3);
-        // Instead of parsing the child process' stderror stream for actual errors,
-        // making sure the stdout stream starts with the JPEG magic number is enough
-        $is_image = (!empty($magic)) ? (bin2hex($magic) === 'ffd8ff') : false;
-
-        if (!$is_image) {
-            fclose($capture_data);
-            throw new Exception($error);
-        }
-        $success = $image->set_source_data($capture_data);
-        fclose($capture_data);
-        if (!$success) {
             return false;
         }
-        if ($this->image === null) {
-            $this->image = $image;
-        }
-        return true;
+        $cmd = array_merge($cmd, ['-limit', 'memory', '64MiB', '-limit', 'map', '128MiB',
+            '-limit', 'disk', '256MiB', '-density', '96', $format . ':-[0]', '-thumbnail', '512x512>', '-strip', 'JPEG:-']);
+        return Util::capture_process($cmd, $this->source, $deadline, self::MAX_IMAGE_BYTES);
     }
 
-    private function compute_duration($cmdv, $source_path) {
-        foreach ($cmdv as &$arg) {
-            $arg = str_replace('[H5AI_SRC]', $source_path, $arg);
+    private function capture_video($type, $deadline) {
+        if ($this->setup->get('HAS_CMD_FFMPEG') && $this->setup->get('HAS_CMD_FFPROBE')) {
+            $probe = 'ffprobe';
+            $convert = 'ffmpeg';
+        } elseif ($this->setup->get('HAS_CMD_AVCONV') && $this->setup->get('HAS_CMD_AVPROBE')) {
+            $probe = 'avprobe';
+            $convert = 'avconv';
+        } else {
+            return false;
         }
-        $output = null;
-        $error = null;
-        $exit = Util::proc_open_cmdv($cmdv, $output, $error);
-        if (empty($output) || !is_numeric($output) || is_infinite($output)) {
-            if (!empty($error) && strpos($error, 'misdetection possible') !== false) {
-                throw new Exception($error);
-            }
-            return '0.1';
+        $formats = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', self::VIDEO_FORMATS];
+        $cmd = array_merge([$probe, '-v', 'error'], $formats, [
+            '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', $this->source
+        ]);
+        $result = Util::capture_process($cmd, null, min($deadline, microtime(true) + 3), 4096);
+        $duration = null;
+        if (is_resource($result)) {
+            $duration = trim(stream_get_contents($result));
+            fclose($result);
         }
-        // Seek at user-defined percentage of the total video duration
-        return strval(
-            round(
-            (floatval($duration) *
-            floatval($this->context->query_option('thumbnails.seek', 50)) / 100),
-            1, PHP_ROUND_HALF_UP)
-        );
+        $seek = $this->video_seek($duration);
+        $seek_args = ['-ss', $seek];
+        $source = ['-i', $this->source];
+        $input = $type === 'vid-swf' ? array_merge($source, $seek_args) : array_merge($seek_args, $source);
+        $cmd = array_merge([$convert, '-v', 'error', '-nostdin', '-threads', '1', '-max_pixels', (string) self::MAX_IMAGE_PIXELS],
+            $formats, $input, ['-an', '-vframes', '1', '-vf', 'scale=512:512:force_original_aspect_ratio=decrease',
+                '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1']);
+        return Util::capture_process($cmd, null, min($deadline, microtime(true) + 5), self::MAX_IMAGE_BYTES);
     }
 
-    public static function get_handlers_array($handler) {
-        /* Return an array of types of handlers, with $handler as its first element. */
-        $available = array_keys(self::HANDLED_TYPES);
-
-        // $key = array_search($handler, $available);
-        // if ($key !== false) {
-        //     unset($available[$key]);
-        //     array_unshift($available, $handler);
-        // }
-
-        $handlers[] = $handler;
-        foreach($available as $item) {
-            if ($item === $handler)
-                continue;
-            $handlers[] = $item;
+    private function video_seek($duration) {
+        if (!is_numeric($duration) || !is_finite((float) $duration) || (float) $duration <= 0) {
+            return '0';
         }
-        return $handlers;
-    }
-
-    public static function type_to_handler($type) {
-        foreach(array_keys(self::HANDLED_TYPES) as $key) {
-            if (array_search($type,
-                    self::HANDLED_TYPES[$key]) !== false) {
-                return $key;
-            }
-        }
-        return 'file';
+        $fraction = (float) $duration < 20 ? 0.5
+            : max(0, min(99, (float) $this->context->query_option('thumbnails.seek', 50))) / 100;
+        return sprintf('%.3F', (float) $duration * $fraction);
     }
 }
-
 class Image {
     private $source_file;
     private $source;
@@ -484,49 +284,46 @@ class Image {
     }
 
     public function set_source_data($fp) {
-        $this->release_dest();
-
         rewind($fp);
-        try {
-            $this->source = @imagecreatefromstring(stream_get_contents($fp));
-        } catch (Exception $e) {
-            $this->source = null;
-            return false;
-        }
-        if (!$this->source) {
-            $this->source = null;
-            return false;
-        }
-        $this->width = imagesx($this->source);
-        $this->height = imagesy($this->source);
+        $bytes = stream_get_contents($fp, Thumb::MAX_IMAGE_BYTES + 1);
+        return is_string($bytes) && $this->set_source_bytes($bytes);
+    }
 
-        if (!$this->width || !$this->height) {
-            $this->release_source();
-            $this->source_file = null;
-            $this->width = null;
-            $this->height = null;
+    public function set_source_bytes($bytes) {
+        if ($bytes === '' || strlen($bytes) > Thumb::MAX_IMAGE_BYTES) {
             return false;
         }
+        $size = @getimagesizefromstring($bytes);
+        if (!$size || $size[0] < 1 || $size[1] < 1 || $size[0] * $size[1] > Thumb::MAX_IMAGE_PIXELS) {
+            return false;
+        }
+        $source = @imagecreatefromstring($bytes);
+        if (!$source) {
+            return false;
+        }
+        $this->release_dest();
+        $this->source = $source;
+        $this->width = imagesx($source);
+        $this->height = imagesy($source);
         return true;
     }
 
     public function save_dest_jpeg($filename, $quality = 80) {
-        if (!is_null($this->dest)) {
-            @imagejpeg($this->dest, $filename, $quality);
-            @chmod($filename, 0775);
+        if ($this->dest === null || !@imagejpeg($this->dest, $filename, $quality)) {
+            return false;
         }
+        @chmod($filename, 0644);
+        return filesize($filename) > 0;
     }
 
     public function release_dest() {
         if (!is_null($this->dest)) {
-            @imagedestroy($this->dest);
             $this->dest = null;
         }
     }
 
     public function release_source() {
         if (!is_null($this->source)) {
-            @imagedestroy($this->source);
             $this->source_file = null;
             $this->source = null;
             $this->width = null;
@@ -583,7 +380,11 @@ class Image {
             return;
         }
 
-        $this->source = imagerotate($this->source, $angle, 0);
+        $rotated = imagerotate($this->source, $angle, 0);
+        if ($rotated === false) {
+            return;
+        }
+        $this->source = $rotated;
         if ( $angle === 90 || $angle === 270 ) {
             list($this->width, $this->height) = [$this->height, $this->width];
         }
@@ -598,8 +399,8 @@ class Image {
             $exif_source_file = $this->source_file;
         }
 
-        $exif = exif_read_data($exif_source_file);
-        switch (@$exif['Orientation']) {
+        $exif = @exif_read_data($exif_source_file);
+        switch ($exif['Orientation'] ?? null) {
             case 3:
                 $this->rotate(180);
                 break;
@@ -612,59 +413,3 @@ class Image {
         }
     }
 }
-
-class FileType {
-    private $name;
-    private $name_changed;
-    private $context;
-
-    public function __construct($context, $name = null) {
-        // TODO parse file extension like the client does here.
-        $this->name = $name;
-        $this->context = $context;
-        $this->name_changed = false;
-    }
-
-    public function __get($property) {
-        if (property_exists($this, $property)) {
-            return $this->$property;
-        }
-    }
-
-    public function __set($property, $value) {
-        if (property_exists($this, $property)) {
-            $pv = $this->name; // value copy
-            if ($value !== $this->$property) {
-                $this->$property = $value;
-                if ($this->name !== $pv) {
-                    $this->name_changed = true;
-                }
-            }
-        }
-        return $this;
-	}
-
-	public function was_wrong() {
-        // We assume that if is has changed, it must have been wrong at the beginning.
-		return $this->name_changed;
-    }
-
-    public function mime_to_type($mime) {
-        foreach($this->context->get_types() as $key => $values) {
-            if (count($values) < 2) {
-                // No mime found, only glob.
-                continue;
-            }
-            foreach($values['mime'] as $test) {
-                // TODO use a regex in types.json instead, for better precision.
-                if (strpos($mime, $test) !== false) {
-                    return $key;
-                }
-            }
-        }
-        return 'file';
-    }
-}
-
-class UnhandledArchive extends Exception {}
-class WrongType extends Exception {}

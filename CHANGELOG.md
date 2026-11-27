@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.31.1
+
+* Authorize shared paths before listing, generating thumbnails, reading custom fragments, or packaging downloads.
+* Bound thumbnail and text-preview work, sanitize rendered content, and disable the empty diagnostics password.
+* Replace the legacy build stack with esbuild and retain the Apache ZIP, CHANRYCZ theme, and packaged-download options.
+* Reuse the fallback directory rows on initial page load and improve short-video, text, and touch previews.
+* Remove the support and donation panel from the diagnostics page.
+
 
 ## v0.31.0 - *2020-02-07*
 

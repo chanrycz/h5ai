@@ -70,21 +70,26 @@ const encodedHref = href => {
     return forceEncoding(location);
 };
 
-const getDomain = () => doc.domain;
+const getDomain = () => win.location.hostname;
 const getAbsHref = () => absHref;
 const getItem = () => require('../model/item').get(absHref);
 
-const load = () => {
-    return request({action: 'get', items: {href: absHref, what: 1}}).then(json => {
+const load = (href, initialItems) => {
+    const pending = initialItems && forceEncoding(initialItems[0].href) === href
+        ? Promise.resolve({items: initialItems})
+        : request({action: 'get', items: {href, what: 1}});
+    return pending.then(json => {
         const Item = require('../model/item');
-        const item = Item.get(absHref);
+        const item = Item.get(href);
 
-        if (json) {
+        if (json && Array.isArray(json.items)) {
             const found = {};
 
             each(json.items, jsonItem => {
                 const e = Item.get(jsonItem);
-                found[e.absHref] = true;
+                if (e) {
+                    found[e.absHref] = true;
+                }
             });
 
             each(item.content, e => {
@@ -104,7 +109,10 @@ const refresh = () => {
 
     event.pub('location.beforeRefresh');
 
-    load().then(() => {
+    load(item.absHref).then(() => {
+        if (absHref !== item.absHref) {
+            return;
+        }
         const newItems = values(item.content);
         const added = difference(newItems, oldItems);
         const removed = difference(oldItems, newItems);
@@ -113,7 +121,7 @@ const refresh = () => {
     });
 };
 
-const setLocation = (newAbsHref, keepBrowserUrl) => {
+const setLocation = (newAbsHref, keepBrowserUrl, initialItems) => {
     event.pub('location.beforeChange');
 
     newAbsHref = encodedHref(newAbsHref);
@@ -136,8 +144,11 @@ const setLocation = (newAbsHref, keepBrowserUrl) => {
         refresh();
     } else {
         notification.set('loading...');
-        load().then(() => {
+        load(newAbsHref, initialItems).then(() => {
             item.isLoaded = true;
+            if (absHref !== newAbsHref) {
+                return;
+            }
             notification.set();
             event.pub('location.changed', item);
         });

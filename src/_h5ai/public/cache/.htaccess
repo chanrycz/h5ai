@@ -1,0 +1,5 @@
+<IfModule mod_authz_core.c>
+    <FilesMatch "(?i)^(?![a-f0-9]{64}\.jpg$).+">
+        Require all denied
+    </FilesMatch>
+</IfModule>

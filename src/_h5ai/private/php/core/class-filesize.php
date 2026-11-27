@@ -26,7 +26,7 @@ class Filesize {
         $paths = [];
         if (is_dir($path)) {
             foreach (scandir($path) as $name) {
-                if ($name !== '.' && $name !== '..') {
+                if ($name !== '.' && $name !== '..' && !is_link($path . '/' . $name)) {
                     $paths[] = $path . '/' . $name;
                 }
             }
@@ -59,7 +59,7 @@ class Filesize {
     }
 
     private function exec_du_all($paths) {
-        $cmdv = array_merge(['du', '-sbL'], $paths);
+        $cmdv = array_merge(['du', '-sb', '--'], $paths);
         $lines = $this->exec($cmdv);
 
         $sizes = [];

@@ -2,6 +2,7 @@
 
 class Custom {
     private static $EXTENSIONS = ['html', 'md'];
+    private const MAX_FRAGMENT_BYTES = 512 * 1024;
     private $context;
 
     public function __construct($context) {
@@ -13,24 +14,27 @@ class Custom {
 
         foreach (Custom::$EXTENSIONS as $ext) {
             $file = $path . '/' . $file_prefix . '.' . $name . '.' . $ext;
-            if (is_readable($file)) {
-                $content = file_get_contents($file);
-                $type = $ext;
-                return;
+            if (is_file($file) && !is_link($file)) {
+                $candidate = @file_get_contents($file, false, null, 0, self::MAX_FRAGMENT_BYTES + 1);
+                if ($candidate !== false && strlen($candidate) <= self::MAX_FRAGMENT_BYTES) {
+                    $content = $candidate;
+                    $type = $ext;
+                    return;
+                }
             }
         }
     }
 
     public function get_customizations($href) {
-        if (!$this->context->query_option('custom.enabled', false)) {
+        $path = $this->context->to_path($href);
+        if (!$this->context->query_option('custom.enabled', false) || !$this->context->is_managed_path($path)) {
             return [
                 'header' => ['content' => null, 'type' => null],
                 'footer' => ['content' => null, 'type' => null]
             ];
         }
 
-        $root_path = $this->context->get_setup()->get('FILE_PREFIX');
-        $path = $this->context->to_path($href);
+        $root_path = $this->context->get_setup()->get('ROOT_PATH');
 
         $header = null;
         $header_type = null;
@@ -40,7 +44,7 @@ class Custom {
         $this->read_custom_file($path, 'header', $header, $header_type);
         $this->read_custom_file($path, 'footer', $footer, $footer_type);
 
-        while ($header === null || $footer === null) {
+        while (($header === null || $footer === null) && $this->context->is_shared_path($path)) {
             if ($header === null) {
                 $this->read_custom_file($path, 'headers', $header, $header_type);
             }
@@ -50,19 +54,7 @@ class Custom {
             if ($path === $root_path) {
                 break;
             }
-            $parent_path = Util::normalize_path(dirname($path));
-            if ($parent_path === $path) {
-                break;
-            }
-
-            // Stop once we reach the root
-            if (
-                $this->context->query_option('custom.stopSearchingAtRoot', true) &&
-                $path === $this->context->get_setup()->get('ROOT_PATH')
-            ) {
-                break;
-            }
-            $path = $parent_path;
+            $path = Util::normalize_path(dirname($path));
         }
 
         return [

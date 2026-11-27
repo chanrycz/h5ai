@@ -2,11 +2,8 @@
 
 class Setup {
     private $store;
-    private $refresh;
-
-    public function __construct($refresh = false) {
+    public function __construct() {
         $this->store = [];
-        $this->refresh = $refresh;
 
         $this->add_globals_and_envs();
         $this->add_php_checks();
@@ -51,10 +48,10 @@ class Setup {
         $this->set('PHP_ARCH', (PHP_INT_SIZE * 8) . '-bit');
 
         $this->set('REQUEST_METHOD', $_SERVER['REQUEST_METHOD']);
-        $this->set('REQUEST_HREF', parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH));
+        $this->set('REQUEST_HREF', explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0]);
         $this->set('SCRIPT_NAME', $_SERVER['SCRIPT_NAME']);
         $this->set('SERVER_SOFTWARE', $_SERVER['SERVER_SOFTWARE']);
-        $this->set('HTTP_USER_AGENT', $_SERVER['HTTP_USER_AGENT']);
+        $this->set('HTTP_USER_AGENT', $_SERVER['HTTP_USER_AGENT'] ?? '');
     }
 
     private function add_php_checks() {
@@ -104,7 +101,8 @@ class Setup {
         $this->set('H5AI_PATH', Util::normalize_path(dirname(dirname(dirname(dirname(__FILE__)))), false));
 
         $this->set('ROOT_HREF', Util::normalize_path(dirname($this->get('H5AI_HREF')), true));
-        $this->set('ROOT_PATH', Util::normalize_path(dirname($this->get('H5AI_PATH')), false));
+        $root = dirname($this->get('H5AI_PATH'));
+        $this->set('ROOT_PATH', Util::normalize_path(realpath($root) ?: $root));
 
         $this->set('PUBLIC_HREF', Util::normalize_path($this->get('H5AI_HREF') . '/public/', true));
         $this->set('PUBLIC_PATH', Util::normalize_path($this->get('H5AI_PATH') . '/public/', false));
@@ -120,11 +118,11 @@ class Setup {
         $this->set('HAS_WRITABLE_CACHE_PRV', @is_writable($this->get('CACHE_PRV_PATH')));
     }
 
-    private function add_sys_cmd_checks() {
+    public function add_sys_cmd_checks($refresh = false) {
         $cmds_cache_path = Util::normalize_path($this->get('CACHE_PRV_PATH') . '/cmds.json', false);
 
-        $cmds = Json::load($cmds_cache_path);
-        if (sizeof($cmds) === 0 || $this->refresh) {
+        $cmds = Json::load($cmds_cache_path) ?? [];
+        if (count($cmds) === 0 || $refresh) {
             $cmds['command'] = Util::exec_0('command -v command');
             $cmds['which'] = Util::exec_0('which which') || Util::exec_0('which which.exe');
             $cmds['where'] = Util::exec_0('where where.exe');
@@ -145,7 +143,7 @@ class Setup {
             Json::save($cmds_cache_path, $cmds);
         }
         foreach ($cmds as $c => $has) {
-            $this->set('HAS_CMD_' . strtoupper($c), $has);
+            $this->store['HAS_CMD_' . strtoupper($c)] = (bool) $has;
         }
     }
 

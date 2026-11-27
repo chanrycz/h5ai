@@ -5,17 +5,13 @@ class Json {
     const MULTI = 2;
 
     public static function load($path) {
-        if (!is_readable($path)) {
-            return [];
-        }
-
-        $json = file_get_contents($path);
-        return Json::decode($json);
+        $json = @file_get_contents($path);
+        return $json === false ? [] : Json::decode($json);
     }
 
     public static function save($path, $obj) {
         $json = json_encode($obj);
-        return file_put_contents($path, $json) !== false;
+        return @file_put_contents($path, $json, LOCK_EX) !== false;
     }
 
     private static function decode($json) {

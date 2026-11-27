@@ -1,2 +1,2 @@
-set NODE_OPTIONS=--openssl-legacy-provider
+@echo off
 call npm run build

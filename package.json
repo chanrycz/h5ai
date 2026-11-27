@@ -1,32 +1,39 @@
 {
   "name": "h5ai",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "description": "Modern HTTP web server index.",
   "homepage": "https://larsjung.de/h5ai/",
   "author": "Lars Jung <lrsjng@gmail.com> (https://larsjung.de)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lrsjng/h5ai.git"
+    "url": "https://github.com/chanrycz/h5ai.git"
+  },
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "lint": "eslint .",
     "test": "node test",
-    "build": "node ghu release",
+    "test:bundle": "node test/bundle.js",
+    "test:php": "php test/php/security.php",
+    "build": "node build.js",
     "build-win": ".\\build-win.bat",
     "precommit": "npm run -s lint && npm run -s test"
   },
   "devDependencies": {
-    "@babel/core": "7.12.10",
-    "@babel/preset-env": "7.12.11",
-    "eslint": "7.18.0",
-    "ghu": "0.26.0",
-    "jsdom": "16.4.0",
-    "kjua": "0.9.0",
-    "lolight": "1.4.0",
-    "marked": "1.2.7",
+    "dompurify": "3.5.0",
+    "esbuild": "0.28.2",
+    "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "jsdom": "31.0.1",
+    "jszip": "3.10.2",
+    "kjua": "0.10.0",
+    "less": "4.9.1",
+    "lolight": "1.4.1",
+    "marked": "18.3.0",
     "normalize.css": "8.0.1",
-    "null-loader": "4.0.1",
-    "scar": "2.3.0"
+    "pug": "3.0.4",
+    "scar": "2.3.4"
   }
 }
